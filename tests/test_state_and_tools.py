@@ -70,11 +70,6 @@ def test_missing_documents_folder_is_a_tool_failure(tmp_path, monkeypatch):
 
 # --- web search and its fallbacks --------------------------------------------
 
-@pytest.fixture(autouse=True)
-def no_waiting(monkeypatch):
-    monkeypatch.setattr(tools.time, "sleep", lambda s: None)
-
-
 def test_results_that_cannot_be_cited_are_rejected(monkeypatch):
     """Both seen live: links like "/go/v1/Aer_...", and several pages merged into one result."""
     merged = ("UCSI University, Kuala Lumpur Ranking 2026 from QS, THE & US NEWSUCSI University : "
@@ -99,18 +94,19 @@ def test_results_that_cannot_be_cited_are_rejected(monkeypatch):
         tools._search_engines("q", "auto")
 
 
-def test_web_search_tries_a_second_time_before_leaving_the_search_engines(monkeypatch):
+def test_web_search_asks_yahoo_again_when_it_comes_back_empty(monkeypatch):
+    """Seen live: about 4 in 10 Yahoo replies were unreadable, and asking again fixed most."""
     calls = []
 
     def flaky(query, engine):
         calls.append(engine)
-        if len(calls) == 1:
+        if len(calls) < 3:
             raise RuntimeError("No results found.")
         return [hit("https://x")]
 
     monkeypatch.setattr(tools, "_search_engines", flaky)
     found = tools.web_search.invoke({"query": "q"})
-    assert calls == ["yahoo", "auto"]
+    assert calls == ["yahoo", "yahoo", "yahoo"]
     assert found["results"][0]["url"] == "https://x"
     assert found["notice"] == ""
 

@@ -47,7 +47,7 @@ class FakeClaude(BaseHTTPRequestHandler):
         if schema := body.get("output_config", {}).get("format"):
             is_plan = "route" in schema["schema"]["properties"]
             reviews = sum("gaps" in json.dumps(r.get("output_config", {})) for r in self.requests)
-            text = ({"route": "research", "sub_questions": ["a", "b"]} if is_plan
+            text = ({"quote": "", "route": "research", "sub_questions": ["a", "b"]} if is_plan
                     else {"gaps": ["missing point"] if reviews == 1 else []})
             content = [{"type": "text", "text": json.dumps(text)}]
         elif "tools" in body:

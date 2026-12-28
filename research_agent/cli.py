@@ -89,7 +89,7 @@ def ask(graph, thread: str, question: str) -> bool:
     except KeyboardInterrupt:
         print("\nStopped.")
         return False
-    except Exception as error:  # nothing below this can recover, so explain and carry on
+    except Exception as error:  # nothing in the graph can fix this, so explain it
         print(f"\n\n{explain(error)}")
         return False
     return True

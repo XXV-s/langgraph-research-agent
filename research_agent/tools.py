@@ -11,7 +11,6 @@ import json
 import math
 import os
 import re
-import time
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -34,13 +33,14 @@ class ToolFailure(Exception):
 def web_search(query: str) -> dict:
     """Search the public web. Use for current facts, figures, recent developments, and
     anything the local documents are unlikely to cover. Use short, specific keywords."""
-    # Free search engines often block a request or return nothing. Yahoo answered most
-    # reliably when this was built, so try it first, then let the library pick any engine.
-    for engine in ("yahoo", "auto"):
+    # Yahoo was the only engine that answered reliably when this was built. About 4 in 10 of
+    # its replies came in a layout the library cannot read, but asking again usually worked,
+    # so ask up to three times. "auto" then tries every engine, in case Yahoo itself is down.
+    for engine in ("yahoo", "yahoo", "yahoo", "auto"):
         try:
             return {"results": _search_engines(query, engine), "notice": ""}
         except Exception:  # the library raises many types, including one for "no results"
-            time.sleep(1)
+            continue
     try:
         results = _search_wikipedia(query)
     except Exception as error:
@@ -50,7 +50,7 @@ def web_search(query: str) -> dict:
 
 def _search_engines(query: str, engine: str) -> list[dict]:
     """Search one public engine, or "auto" for whichever answers. No key needed."""
-    hits = DDGS(timeout=10).text(query, max_results=MAX_RESULTS, backend=engine)
+    hits = DDGS(timeout=5).text(query, max_results=MAX_RESULTS, backend=engine)
     results = [
         {"title": h["title"], "url": h["href"], "text": h["body"], "kind": "web"}
         for h in hits if _is_citable(h)

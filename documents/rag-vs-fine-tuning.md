@@ -21,4 +21,4 @@ it needs prepared examples and a training run, and must be repeated when the mat
 
 ## Using both
 
-The two are not rivals. A common setup fine-tunes a model for tone and format and uses RAG for the facts.
+Many systems use both: they fine-tune a model for tone and format, and use RAG for the facts.

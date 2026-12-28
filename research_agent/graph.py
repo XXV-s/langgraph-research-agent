@@ -1,4 +1,4 @@
-"""Wires the nodes together. This file is the architecture diagram in code."""
+"""Connects the nodes. The architecture diagram shows the same graph as a picture."""
 
 from langgraph.graph import END, START, StateGraph
 

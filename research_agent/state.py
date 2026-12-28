@@ -1,7 +1,7 @@
 """The state that flows through the graph, and how sources are numbered.
 
-LangGraph saves this state after every node, so it only holds plain dicts, strings
-and LangChain messages. That keeps saved conversations easy to load back.
+LangGraph saves this state after every node. It only holds plain dicts, strings and
+LangChain messages, so a saved conversation is easy to load back.
 """
 
 from typing import Annotated, Literal, TypedDict

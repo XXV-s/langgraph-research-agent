@@ -16,8 +16,8 @@ both automatically using a language model as the judge.
 
 ## Practical advice
 
-Start with 50 to 100 real questions with known answers. Automatic scores are useful for comparing two versions of a
-system, but a language model judge makes mistakes, so check a sample by hand.
+Start with 50 to 100 real questions with known answers. Automatic scores help when comparing two versions of a
+system, but a language model judge makes mistakes, so check some by hand.
 
 ## Position in the prompt matters
 

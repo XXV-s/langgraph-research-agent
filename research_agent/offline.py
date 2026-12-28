@@ -1,8 +1,8 @@
 """A rule-based stand-in for the language model, for running without an API key.
 
-It makes the same four decisions as ResearchModel using simple word matching, so the
-graph, tools, memory and error handling all run for real. Its answers are sentences
-copied from the sources. It shows the workflow; it does not reason.
+It does the same four jobs as ResearchModel using simple word matching, so the graph,
+tools, memory and error handling all run as normal. Its answers are sentences copied
+from the sources, with no reasoning behind them.
 """
 
 import re
@@ -19,9 +19,10 @@ class OfflineModel:
     def plan(self, question, history, sources) -> Plan:
         """Answer from known sources if the question points back at them, else split it up."""
         if sources and REFERS_BACK & set(re.findall(r"[a-z]+", question.lower())):
-            return Plan(route="answer", sub_questions=[])
+            return Plan(quote="", route="answer", sub_questions=[])
         parts = re.split(r"\?|;|, and | and (?=how|what|when|why|where|who|which)", question)
-        return Plan(route="research", sub_questions=[p.strip() for p in parts if _words(p)])
+        return Plan(quote="", route="research",
+                    sub_questions=[p.strip() for p in parts if _words(p)])
 
     def research(self, scratchpad) -> AIMessage:
         """Search both tools for each listed point, then stop once results are in."""

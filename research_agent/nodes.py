@@ -6,6 +6,7 @@ A node receives the whole state and returns only the fields it changed.
 import re
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
+from langchain_core.runnables.config import ContextThreadPoolExecutor
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from pydantic import ValidationError
 
@@ -16,10 +17,7 @@ from .tools import ToolFailure
 MAX_ROUNDS = 2  # research rounds per question: the first, plus one to fill gaps
 MAX_STEPS = 4  # tool steps per round
 MAX_SUB_QUESTIONS = 4
-
-
-class ToolCallError(Exception):
-    """The model asked for a tool that does not exist."""
+MAX_AT_ONCE = 4  # tool calls running side by side, to go easy on the free search engine
 
 
 class Nodes:
@@ -35,6 +33,8 @@ class Nodes:
         try:
             plan = self.model.plan(question, state["messages"][:-1], sources)
             route, sub_questions = plan.route, plan.sub_questions[:MAX_SUB_QUESTIONS]
+            if plan.quote and not _is_quoted(plan.quote, sources):
+                route = "research"  # the sentence it relied on is not in any source
         except UnusableReply:
             route, sub_questions = "research", []  # the safe default is to look things up
         sub_questions = sub_questions or [question]
@@ -53,38 +53,46 @@ class Nodes:
             return {"warnings": _add(state["warnings"], str(problem))}
 
     def run_tools(self, state: ResearchState) -> dict:
-        """Run each tool call the model asked for and hand back the results.
+        """Run the tool calls the model asked for, side by side, and hand back the results.
 
         A failing call never stops the graph. The model gets the error as the call's
         result, so it can try something else, and the reader gets a note in the answer.
         """
+        calls = state["scratchpad"][-1].tool_calls
+        with ContextThreadPoolExecutor(MAX_AT_ONCE) as pool:
+            outcomes = list(pool.map(self._run_tool, calls))  # kept in the order of the calls
         sources, warnings, replies = state["sources"], state["warnings"], []
-        for call in state["scratchpad"][-1].tool_calls:
-            name, status = call["name"], "error"
-            try:
-                if name not in self.tools:
-                    raise ToolCallError(f"There is no tool called {name}. "
-                                        f"Available: {', '.join(self.tools)}.")
-                found = self.tools[name].invoke(call["args"])
-            except ToolCallError as error:
-                text = str(error)
-            except ValidationError as error:
-                text = f"The arguments were not valid: {error}"
-            except ToolFailure as failure:
-                text = f"{failure} Try the other tool."
-                warnings = _add(warnings, str(failure))
-            except Exception as error:  # a bug or a system problem inside the tool
-                text = f"{name} stopped working ({type(error).__name__}). Try the other tool."
-                warnings = _add(warnings, f"{name} stopped working ({type(error).__name__}).")
-            else:
-                status = "success"
+        for call, (found, problem, warning) in zip(calls, outcomes):
+            if found:
                 sources, ids = add_sources(sources, found["results"])
                 text = format_sources([s for s in sources if s["id"] in ids])
-                if found["notice"]:
-                    warnings = _add(warnings, found["notice"])
-            replies.append(ToolMessage(text, tool_call_id=call["id"], name=name, status=status))
+            else:
+                text = problem
+            if warning:
+                warnings = _add(warnings, warning)
+            replies.append(ToolMessage(text, tool_call_id=call["id"], name=call["name"],
+                                       status="success" if found else "error"))
         return {"scratchpad": replies, "sources": sources, "warnings": warnings,
                 "steps": state["steps"] + 1}
+
+    def _run_tool(self, call: dict) -> tuple[dict | None, str, str]:
+        """Returns what the tool found, or None and the problem to tell the model about.
+        Last comes a warning for the reader, or ""."""
+        name = call["name"]
+        give_up = f"Do not call {name} again for this question. Use the other tool."
+        if name not in self.tools:
+            return None, (f"There is no tool called {name}. "
+                          f"Available: {', '.join(self.tools)}."), ""
+        try:
+            found = self.tools[name].invoke(call["args"])
+        except ValidationError as error:
+            return None, f"The arguments were not valid: {error}", ""
+        except ToolFailure as failure:
+            return None, f"{failure} {give_up}", str(failure)
+        except Exception as error:  # a bug or a system problem inside the tool
+            problem = f"{name} stopped working ({type(error).__name__})."
+            return None, f"{problem} {give_up}", problem
+        return found, "", found["notice"]
 
     def reviewer(self, state: ResearchState) -> dict:
         """Check the evidence for gaps, and pass any gaps back to the researcher."""
@@ -173,6 +181,13 @@ def check_citations(text: str, sources: list[Source]) -> tuple[str, list[int], b
     parts = re.split(r"(```.*?```|`[^`\n]*`)", text, flags=re.DOTALL)  # odd parts are code
     parts[::2] = [re.sub(r" ?\[(\d+(?:\s*,\s*\d+)*)\]", check, part) for part in parts[::2]]
     return "".join(parts), sorted(cited), removed
+
+
+def _is_quoted(quote: str, sources: list[Source]) -> bool:
+    """Whether a source contains this text, ignoring line breaks and capitals."""
+    def plain(text: str) -> str:
+        return " ".join(text.lower().split())
+    return any(plain(quote) in plain(s["text"]) for s in sources)
 
 
 def _with_footer(answer: str, cited: list[Source], warnings: list[str]) -> str:

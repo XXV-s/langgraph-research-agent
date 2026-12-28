@@ -30,13 +30,15 @@ def web_search(query: str) -> dict:
 class FakeGemini(BaseHTTPRequestHandler):
     requests: list = []
     failure = None  # set to (status, body) to make every request fail
-    unavailable: dict = {}  # model name -> an error status, or "hangs"
+    unavailable: dict = {}  # model name -> an error status, "hangs", or a list to use up in turn
     answer_finish = "STOP"
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.requests.append((self.path, body))
         trouble = next((t for name, t in self.unavailable.items() if name + ":" in self.path), None)
+        if isinstance(trouble, list):
+            trouble = trouble.pop(0) if trouble else None
         if trouble == "hangs":
             time.sleep(3)
             return
@@ -53,7 +55,7 @@ class FakeGemini(BaseHTTPRequestHandler):
     def reply(self, body):
         settings, finish = json.dumps(body.get("generationConfig", {})), "STOP"
         if "sub_questions" in settings:
-            parts = [{"text": json.dumps({"route": "research", "sub_questions": ["a"]})}]
+            parts = [{"text": json.dumps({"quote": "", "route": "research", "sub_questions": ["a"]})}]
         elif "gaps" in settings:
             reviews = sum("gaps" in json.dumps(b.get("generationConfig", {}))
                           for _, b in self.requests)
@@ -116,14 +118,32 @@ def test_an_unavailable_model_is_replaced_by_the_backup(gemini, tmp_path, monkey
     worked, answer = run(tmp_path)
     assert worked and "The answer [1]." in answer
     assert "gemini-3.5-flash-lite is unavailable, using gemini-3.1-flash-lite" in capsys.readouterr().out
-    # It is tried once and then left alone, not waited for at every step.
+    # It is tried once and then left alone for a while, not waited for at every step.
     assert sum("gemini-3.5-flash-lite:" in path for path, _ in gemini.requests) == 1
+
+
+def test_a_model_that_was_only_busy_for_a_moment_is_tried_again(gemini, tmp_path, monkeypatch):
+    """Seen live: the first model gave one 503, and the program then froze on a slow backup."""
+    monkeypatch.setattr(model, "PATIENCE", 0.5)
+    monkeypatch.setattr(model, "PAUSE", 0, raising=False)
+    gemini.unavailable = {"gemini-3.5-flash-lite": [503], "gemini-3.1-flash-lite": "hangs"}
+    worked, answer = run(tmp_path)
+    assert worked and "The answer [1]." in answer
+
+
+def test_the_first_choice_is_used_again_after_its_rest(gemini, tmp_path, monkeypatch):
+    monkeypatch.setattr(model, "REST", 0, raising=False)
+    gemini.unavailable = {"gemini-3.5-flash-lite": [503]}
+    worked, _ = run(tmp_path)
+    assert worked
+    assert sum("gemini-3.1-flash-lite:" in path for path, _ in gemini.requests) <= 1
+    assert "gemini-3.5-flash-lite:" in gemini.requests[-1][0]
 
 
 @pytest.mark.parametrize("trouble", [503, "hangs"])
 def test_when_every_model_is_busy_the_user_is_told(gemini, tmp_path, monkeypatch, capsys, trouble):
     monkeypatch.setattr(model, "PATIENCE", 0.5)
-    monkeypatch.setattr(model, "LAST_PATIENCE", 0.5)
+    monkeypatch.setattr(model, "PAUSE", 0, raising=False)
     gemini.unavailable = {"gemini-3.5-flash-lite": trouble, "gemini-3.1-flash-lite": trouble}
     worked, _ = run(tmp_path)
     assert not worked and "overloaded" in capsys.readouterr().out

@@ -1,4 +1,4 @@
-"""The recorded demo: a multi-step question, a follow-up, a restart, and a failure.
+"""The demo: a multi-step question, a restart, a follow-up, and a failure.
 
     python demo.py              uses Gemini (needs a free API key)
     python demo.py --offline    uses the rule-based stand-in

@@ -1,5 +1,7 @@
 """Every route through the graph, using a scripted model and fake tools (no key, no network)."""
 
+import threading
+
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -16,7 +18,7 @@ class ScriptedModel:
     """Plays back prepared decisions and records what it was shown."""
 
     def __init__(self, plan=None, research=None, reviews=None, answer="Answer [1]."):
-        self.plans = plan or [Plan(route="research", sub_questions=["q1"])]
+        self.plans = plan or [Plan(quote="", route="research", sub_questions=["q1"])]
         self.turns = research or [call("web_search"), AIMessage("done")]
         self.reviews = reviews or [Review(gaps=[])]
         self.answer = answer
@@ -89,9 +91,23 @@ def test_a_research_question_visits_every_node_in_order():
 
 
 def test_the_planner_can_skip_research_when_sources_already_cover_the_question():
-    model = ScriptedModel(plan=[Plan(route="answer", sub_questions=[])])
+    model = ScriptedModel(plan=[Plan(quote="", route="answer", sub_questions=[])])
     _, path = ask(model)
     assert path == ["planner", "responder"]
+
+
+@pytest.mark.parametrize("quote, skips_research", [
+    ("Web\n text", True),  # line breaks and capitals do not matter
+    ("Fine-tuning costs more.", False),
+])
+def test_research_is_only_skipped_if_the_quoted_sentence_is_in_a_source(quote, skips_research):
+    """Seen live: the planner said the sources covered a question that none of them answered."""
+    model = ScriptedModel(plan=[Plan(quote="", route="research", sub_questions=["q1"]),
+                                Plan(quote=quote, route="answer", sub_questions=[])])
+    graph = build_graph(model, (web_search,), InMemorySaver())
+    ask(model, "First?", graph=graph)
+    _, path = ask(model, "Second?", graph=graph)
+    assert ("researcher" not in path) == skips_research
 
 
 def test_gaps_send_the_researcher_back_with_the_missing_points():
@@ -116,6 +132,24 @@ def test_a_researcher_that_never_stops_calling_tools_is_cut_off():
     assert path[-1] == "responder"
 
 
+def test_searches_in_one_step_run_at_the_same_time_and_keep_their_order():
+    both_running = threading.Barrier(2, timeout=5)  # breaks if one search waits for the other
+
+    @tool("web_search")
+    def waits_for_the_other(query: str) -> dict:
+        """Fake."""
+        both_running.wait()
+        return web_search.invoke({"query": query})
+
+    model = ScriptedModel(research=[AIMessage("", tool_calls=[
+        {"name": "web_search", "args": {"query": q}, "id": q} for q in ("a", "b")]),
+        AIMessage("done")])
+    state, _ = ask(model, tools=(waits_for_the_other,))
+    assert [(s["id"], s["url"]) for s in state["sources"]] == [(1, "https://web/a"),
+                                                               (2, "https://web/b")]
+    assert [m.tool_call_id for m in model.seen["research"][-1][-2:]] == ["a", "b"]
+
+
 # --- errors ------------------------------------------------------------------
 
 def test_when_web_search_is_down_the_answer_uses_documents_and_says_so():
@@ -129,6 +163,8 @@ def test_when_web_search_is_down_the_answer_uses_documents_and_says_so():
     assert "Web search was unavailable." in answer
     replies = model.seen["research"][-1][-2:]
     assert [r.status for r in replies] == ["error", "success"]
+    # Without this the model kept calling the broken tool and used up its free requests.
+    assert "Do not call web_search again" in replies[0].text
 
 
 def test_with_no_sources_at_all_it_says_so_instead_of_answering_from_memory():
@@ -215,7 +251,7 @@ def test_a_conversation_survives_closing_the_program(tmp_path):
         ask(ScriptedModel(), "First?", graph=build_graph(ScriptedModel(), (web_search,), saver))
 
     # A new connection and a new graph, as after a restart.
-    later = ScriptedModel(plan=[Plan(route="answer", sub_questions=[])])
+    later = ScriptedModel(plan=[Plan(quote="", route="answer", sub_questions=[])])
     with SqliteSaver.from_conn_string(database) as saver:
         state, path = ask(later, "Second?", graph=build_graph(later, (web_search,), saver))
     question, history, sources = later.seen["plan"][0]
